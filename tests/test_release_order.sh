@@ -11,9 +11,10 @@
 #        swallows a real failure;
 #     3. release_preflight checks host tools, release notes, token validity and that the version
 #        is unreleased; ondewo_release runs spc before anything is read;
-#     4. no `gh auth login` and no bare host `gh` anywhere except upload_package (run by the
-#        release workflow only), and `release` itself uploads nothing - the workflow is the single
-#        uploader;
+#     4. no `gh auth login` and no bare host `gh` anywhere; the release's single upload is the
+#        `gh release create` of build_gh_release, which attaches the archive and its .sha256 -
+#        no `gh release upload`, no --clobber - and that archive is built in the toolchain image
+#        (USE_DOCKER_TOOLCHAIN defaults to true);
 #     5. run_release_with_devops deletes its own clone before `$(MAKE) release` and has an EXIT
 #        trap for the failure paths;
 #     6. the proto compiler image carries a version tag and never sees the repository root as its
@@ -127,19 +128,24 @@ static_out="$(perl -e '
   fail("ondewo_release must be `spc run_release_with_devops`, is: @od")
     unless "@od" eq "spc run_release_with_devops";
 
-  # 4. gh only in the pinned image; no login; release uploads nothing itself.
+  # 4. gh only in the pinned image; no login; one upload, in the gh call that creates the release.
   for my $t (sort keys %recipe) {
     for my $c (@{ $recipe{$t} }) {
       fail("$t: gh auth login stores the token on the host: $c") if $c =~ /gh auth login/;
-      next if $t eq "upload_package";
       (my $code = $c) =~ s/"[^"]*"//g;            # message text may say "gh"
       fail("$t: a bare host gh call (use \$(GH_RUN) gh ...): $c")
-        if $code =~ /(?:^|[\s;|&(])gh\s/ && $code !~ /\$\(GH_RUN\)\s+gh\s/;
-      fail("$t: --clobber upload outside upload_package: $c") if $c =~ /--clobber/ && $c !~ /^\@?echo/;
+        if $code =~ /(?:^|[\s;|&(])gh\s/ && $code !~ /\$\(GH_RUN(?:_WITH_PACKAGE)?\)\s+gh\s/;
+      fail("$t: a second upload next to build_gh_release: $c")
+        if $c =~ /gh release upload|--clobber/ && $c !~ /^\@?echo/;
     }
   }
-  fail("release uploads the archive itself (the release workflow is the single uploader)")
+  fail("release uploads the archive itself instead of through build_gh_release")
     if grep { /upload_package|\bpublish\b(?!_dry_run)/ } @rel;
+  my $ghr = join("\n", @{ $recipe{build_gh_release} || [] });
+  fail("build_gh_release does not attach \$(PACKAGE_ARCHIVE) and its .sha256 in its gh release create")
+    unless $ghr =~ /\$\(GH_RUN_WITH_PACKAGE\)\s+gh release create .*\$\(PACKAGE_ARCHIVE\) \$\(PACKAGE_ARCHIVE\)\.sha256/s;
+  fail("USE_DOCKER_TOOLCHAIN does not default to true - the attached archive must come from the toolchain image")
+    unless grep { /^USE_DOCKER_TOOLCHAIN\?=true$/ } @raw;
 
   # 5. The devops clone.
   my $devops = join("\n", @{ $recipe{run_release_with_devops} || [] });
